@@ -1848,7 +1848,6 @@ namespace OsuFilterSync
         internal sealed class Query
         {
             public string Raw = "";
-            public bool HasFields;
             public bool NeedsAnalysis;
             public List<Cond> Conds = new List<Cond>();
         }
@@ -1955,7 +1954,6 @@ namespace OsuFilterSync
                 Cond c;
                 if (TryField(tokens[i], out c))
                 {
-                    q.HasFields = true;
                     if (c.Field == "stars") q.NeedsAnalysis = true;
                     q.Conds.Add(c);
                 }
@@ -1972,17 +1970,13 @@ namespace OsuFilterSync
 
         private static string HayAll(BeatmapInfo b)
         {
-            return (b.Title ?? "") + " " + (b.TitleUnicode ?? "") + " " + (b.Artist ?? "") + " " + (b.ArtistUnicode ?? "") + " " + (b.Version ?? "") + " " + (b.Creator ?? "");
+            // 输入里的双引号会被去掉，谱面文字也要去掉才能对上
+            return Unquote((b.Title ?? "") + " " + (b.TitleUnicode ?? "") + " " + (b.Artist ?? "") + " " + (b.ArtistUnicode ?? "") + " " + (b.Version ?? "") + " " + (b.Creator ?? ""));
         }
 
         public static bool Match(Query q, BeatmapInfo b)
         {
             if (q == null || q.Raw.Length == 0) return true;
-            if (!q.HasFields)
-            {
-                string oldHay = (b.DisplayTitle ?? "") + " " + (b.Version ?? "") + " " + (b.Creator ?? "");
-                return oldHay.IndexOf(q.Raw, StringComparison.OrdinalIgnoreCase) >= 0;
-            }
             string hay = HayAll(b);
             for (int i = 0; i < q.Conds.Count; i++)
             {
@@ -2053,6 +2047,7 @@ namespace OsuFilterSync
             else if (f == "creator") targets = new string[] { b.Creator ?? "" };
             else if (f == "title") targets = new string[] { b.Title ?? "", b.TitleUnicode ?? "" };
             else targets = new string[] { b.Version ?? "" };
+            for (int i = 0; i < targets.Length; i++) targets[i] = Unquote(targets[i]);
             if (c.Op == "=")
             {
                 for (int i = 0; i < c.Values.Count; i++)
