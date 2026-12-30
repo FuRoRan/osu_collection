@@ -73,3 +73,5 @@ test_event_osu/
 /pr1/
 /ui_settings.txt
 /overlay_cursor.ini
+hook/decomp_new/
+hook/probe_new_ss.py
