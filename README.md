@@ -1,6 +1,8 @@
-# osu_filter_sync — osu!mania 实时筛谱 / 倍速 / 转化 → 收藏夹
+﻿# osu_filter_sync v1.1 — osu!mania 实时筛谱 / 倍速 / 转化 → 收藏夹
 
 ![osu_filter_sync 图标](app_icon_preview.png)
+
+> **v1.1（2026-12-31）**：全新应用图标（放大镜 + 4K 下落音符）；性能优化——`.osu` 解析改为逐行索引扫描（大幅减少内存分配）、难度选项去重改用 HashSet、Node.js 路径与 osu! 进程检测增加缓存；版本号 1.1.0。
 
 > 仓库名沿用 **osu_collection**（本软件此前叫 osu_collection，现由 `osu_filter_sync` 完全取代）。
 

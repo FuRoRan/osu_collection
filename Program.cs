@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -12,6 +12,11 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+
+[assembly: System.Reflection.AssemblyTitle("osu_filter_sync")]
+[assembly: System.Reflection.AssemblyProduct("osu_filter_sync")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
 
 namespace OsuFilterSync
 {
@@ -74,6 +79,66 @@ namespace OsuFilterSync
             return c < 0 ? "" : line.Substring(c + 1).Trim();
         }
 
+        private static bool StartsWithAt(string s, int start, int end, string prefix)
+        {
+            if (end - start < prefix.Length) return false;
+            for (int i = 0; i < prefix.Length; i++)
+                if (s[start + i] != prefix[i]) return false;
+            return true;
+        }
+
+        private static bool TryParseNumAt(string s, int start, int end, out double v)
+        {
+            v = 0;
+            while (start < end && (s[start] == ' ' || s[start] == '\t')) start++;
+            while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+            if (start >= end) return false;
+            int i = start;
+            bool neg = false;
+            if (s[i] == '-') { neg = true; i++; }
+            else if (s[i] == '+') i++;
+            double val = 0; int digits = 0; bool dot = false; double frac = 1;
+            for (; i < end; i++)
+            {
+                char ch = s[i];
+                if (ch >= '0' && ch <= '9')
+                {
+                    if (!dot) val = val * 10 + (ch - '0');
+                    else { frac *= 0.1; val += (ch - '0') * frac; }
+                    digits++;
+                }
+                else if (ch == '.' && !dot) dot = true;
+                else if (ch == 'e' || ch == 'E')
+                    return double.TryParse(s.Substring(start, end - start), NumberStyles.Float, CultureInfo.InvariantCulture, out v);
+                else return false;
+            }
+            if (digits == 0) return false;
+            v = neg ? -val : val;
+            return true;
+        }
+
+        private static bool TryParseIntAt(string s, int start, int end, out int v)
+        {
+            v = 0;
+            while (start < end && (s[start] == ' ' || s[start] == '\t')) start++;
+            while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t')) end--;
+            if (start >= end) return false;
+            bool neg = false;
+            if (s[start] == '-') { neg = true; start++; }
+            else if (s[start] == '+') start++;
+            if (start >= end) return false;
+            long acc = 0;
+            for (int i = start; i < end; i++)
+            {
+                char ch = s[i];
+                if (ch < '0' || ch > '9') return false;
+                acc = acc * 10 + (ch - '0');
+                if (acc > 2147483647L) return false;
+            }
+            v = neg ? -(int)acc : (int)acc;
+            return true;
+        }
+
         public static BeatmapInfo ParseOsu(string path)
         {
             byte[] bytes = File.ReadAllBytes(LongPath(path));
@@ -87,14 +152,19 @@ namespace OsuFilterSync
             int total = 0, sliders = 0, holds = 0;
             double hpV = 0, csV = 0, odV = 0, arV = 0, bpmV = 0, maxEndMs = 0;
             bool hasAr = false;
-            string[] lines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < lines.Length; i++)
+            int n = text.Length, pos = 0;
+            while (pos < n)
             {
-                string line = lines[i].Trim();
-                if (line.Length == 0) continue;
-                if (line[0] == '[' && line[line.Length - 1] == ']')
+                int ls = pos;
+                while (pos < n && text[pos] != '\r' && text[pos] != '\n') pos++;
+                int le = pos;
+                while (pos < n && (text[pos] == '\r' || text[pos] == '\n')) pos++;
+                while (ls < le && (text[ls] == ' ' || text[ls] == '\t')) ls++;
+                while (le > ls && (text[le - 1] == ' ' || text[le - 1] == '\t')) le--;
+                if (ls >= le) continue;
+                if (text[ls] == '[' && text[le - 1] == ']')
                 {
-                    string sec = line.Substring(1, line.Length - 2);
+                    string sec = text.Substring(ls + 1, le - ls - 2);
                     inGeneral = sec == "General";
                     inMetadata = sec == "Metadata";
                     inHit = sec == "HitObjects";
@@ -104,24 +174,34 @@ namespace OsuFilterSync
                 }
                 if (inGeneral)
                 {
-                    if (line.StartsWith("Mode:", StringComparison.Ordinal)) int.TryParse(KeyVal(line), out bi.Mode);
+                    if (StartsWithAt(text, ls, le, "Mode:"))
+                    {
+                        int m;
+                        if (TryParseIntAt(text, ls + 5, le, out m)) bi.Mode = m;
+                    }
                 }
                 else if (inMetadata)
                 {
-                    if (line.StartsWith("Title:", StringComparison.Ordinal)) bi.Title = KeyVal(line);
-                    else if (line.StartsWith("TitleUnicode:", StringComparison.Ordinal)) bi.TitleUnicode = KeyVal(line);
-                    else if (line.StartsWith("Artist:", StringComparison.Ordinal)) bi.Artist = KeyVal(line);
-                    else if (line.StartsWith("ArtistUnicode:", StringComparison.Ordinal)) bi.ArtistUnicode = KeyVal(line);
-                    else if (line.StartsWith("Version:", StringComparison.Ordinal)) bi.Version = KeyVal(line);
-                    else if (line.StartsWith("Creator:", StringComparison.Ordinal)) bi.Creator = KeyVal(line);
+                    int colon = text.IndexOf(':', ls, le - ls);
+                    if (colon < 0) continue;
+                    int vs = colon + 1;
+                    while (vs < le && (text[vs] == ' ' || text[vs] == '\t')) vs++;
+                    string key = text.Substring(ls, colon - ls).Trim();
+                    string val = text.Substring(vs, le - vs).Trim();
+                    if (key == "Title") bi.Title = val;
+                    else if (key == "TitleUnicode") bi.TitleUnicode = val;
+                    else if (key == "Artist") bi.Artist = val;
+                    else if (key == "ArtistUnicode") bi.ArtistUnicode = val;
+                    else if (key == "Version") bi.Version = val;
+                    else if (key == "Creator") bi.Creator = val;
                 }
                 else if (inDiff)
                 {
-                    int c = line.IndexOf(':');
-                    string k = c < 0 ? line : line.Substring(0, c).Trim();
-                    string v = KeyVal(line);
+                    int colon = text.IndexOf(':', ls, le - ls);
+                    if (colon < 0) continue;
                     double d;
-                    if (!double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out d)) continue;
+                    if (!TryParseNumAt(text, colon + 1, le, out d)) continue;
+                    string k = text.Substring(ls, colon - ls).Trim();
                     if (k == "HPDrainRate") hpV = d;
                     else if (k == "CircleSize") csV = d;
                     else if (k == "OverallDifficulty") odV = d;
@@ -131,33 +211,47 @@ namespace OsuFilterSync
                 {
                     if (bpmV <= 0)
                     {
-                        string[] p = line.Split(',');
-                        if (p.Length >= 2)
+                        int c1 = text.IndexOf(',', ls, le - ls);
+                        if (c1 > 0 && c1 < le)
                         {
+                            int c2 = text.IndexOf(',', c1 + 1, le - c1 - 1);
+                            int fEnd = c2 > 0 ? c2 : le;
                             double bl;
-                            if (double.TryParse(p[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out bl) && bl > 0)
+                            if (TryParseNumAt(text, c1 + 1, fEnd, out bl) && bl > 0)
                                 bpmV = 60000.0 / bl;
                         }
                     }
                 }
                 else if (inHit)
                 {
-                    string[] p = line.Split(',');
-                    if (p.Length < 4) continue;
+                    int f2s = -1, f2e = -1, f3s = -1, f3e = -1, f5s = -1, f5e = -1;
+                    int field = 0, fs = ls;
+                    for (int i = ls; i <= le; i++)
+                    {
+                        if (i == le || text[i] == ',')
+                        {
+                            if (field == 2) { f2s = fs; f2e = i; }
+                            else if (field == 3) { f3s = fs; f3e = i; }
+                            else if (field == 5) { f5s = fs; f5e = i; }
+                            field++;
+                            if (field > 5) break;
+                            fs = i + 1;
+                        }
+                    }
+                    if (f3s < 0) continue;
                     int type;
-                    if (!int.TryParse(p[3].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out type)) continue;
+                    if (!TryParseIntAt(text, f3s, f3e, out type)) continue;
                     total++;
                     if ((type & 2) != 0) sliders++;
                     if ((type & 128) != 0) holds++;
                     double tmMs;
-                    if (double.TryParse(p[2].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out tmMs) && tmMs > maxEndMs) maxEndMs = tmMs;
-                    if (((type & 128) != 0 || (type & 8) != 0) && p.Length >= 6)
+                    if (f2s >= 0 && TryParseNumAt(text, f2s, f2e, out tmMs) && tmMs > maxEndMs) maxEndMs = tmMs;
+                    if (((type & 128) != 0 || (type & 8) != 0) && f5s >= 0)
                     {
-                        string es = p[5].Trim();
-                        int cut = es.IndexOfAny(new char[] { ':', ',' });
-                        if (cut >= 0) es = es.Substring(0, cut);
+                        int e = f5s;
+                        while (e < f5e && text[e] != ':' && text[e] != ',') e++;
                         double eMs;
-                        if (double.TryParse(es, NumberStyles.Float, CultureInfo.InvariantCulture, out eMs) && eMs > maxEndMs) maxEndMs = eMs;
+                        if (TryParseNumAt(text, f5s, e, out eMs) && eMs > maxEndMs) maxEndMs = eMs;
                     }
                 }
             }
@@ -365,38 +459,48 @@ namespace OsuFilterSync
         public static string ScriptPath { get { return Path.Combine(AnalyzerDir, "analyze_batch.mjs"); } }
         public static string CachePath { get { return Path.Combine(BaseDir, "analyzer_cache.tsv"); } }
 
+        private static string nodePathCache;
+        private static bool nodePathChecked;
         public static string NodePath
         {
             get
             {
-                try
-                {
-                    string[] cand = new string[] {
-                        Path.Combine(BaseDir, "node", "node.exe"),
-                        Path.Combine(BaseDir, "node.exe"),
-                        Path.Combine(AnalyzerDir, "node.exe"),
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe"),
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe")
-                    };
-                    for (int i = 0; i < cand.Length; i++)
-                        if (File.Exists(cand[i])) return cand[i];
-                    string path = Environment.GetEnvironmentVariable("PATH") ?? "";
-                    string[] dirs = path.Split(';');
-                    for (int i = 0; i < dirs.Length; i++)
-                    {
-                        string d = (dirs[i] ?? "").Trim().Trim('"');
-                        if (d.Length == 0) continue;
-                        try
-                        {
-                            string exe = Path.Combine(d, "node.exe");
-                            if (File.Exists(exe)) return exe;
-                        }
-                        catch { }
-                    }
-                }
-                catch { }
-                return null;
+                if (nodePathChecked) return nodePathCache;
+                string r = FindNodePath();
+                nodePathCache = r;
+                nodePathChecked = true;
+                return r;
             }
+        }
+        private static string FindNodePath()
+        {
+            try
+            {
+                string[] cand = new string[] {
+                    Path.Combine(BaseDir, "node", "node.exe"),
+                    Path.Combine(BaseDir, "node.exe"),
+                    Path.Combine(AnalyzerDir, "node.exe"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "nodejs", "node.exe"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe")
+                };
+                for (int i = 0; i < cand.Length; i++)
+                    if (File.Exists(cand[i])) return cand[i];
+                string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+                string[] dirs = path.Split(';');
+                for (int i = 0; i < dirs.Length; i++)
+                {
+                    string d = (dirs[i] ?? "").Trim().Trim('"');
+                    if (d.Length == 0) continue;
+                    try
+                    {
+                        string exe = Path.Combine(d, "node.exe");
+                        if (File.Exists(exe)) return exe;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return null;
         }
 
         public static bool Available(out string why)
@@ -829,7 +933,22 @@ namespace OsuFilterSync
             return found;
         }
 
+        private static bool osuRunningCache;
+        private static DateTime osuRunningCacheAt = DateTime.MinValue;
+        private static readonly object osuRunningLock = new object();
         public static bool IsOsuRunning()
+        {
+            lock (osuRunningLock)
+            {
+                DateTime now = DateTime.UtcNow;
+                if ((now - osuRunningCacheAt).TotalMilliseconds < 500) return osuRunningCache;
+                bool r = IsOsuRunningCore();
+                osuRunningCache = r;
+                osuRunningCacheAt = now;
+                return r;
+            }
+        }
+        private static bool IsOsuRunningCore()
         {
             IntPtr snap = CreateToolhelp32Snapshot(0x2, 0);
             if (snap != IntPtr.Zero && snap != new IntPtr(-1))
@@ -2355,7 +2474,7 @@ namespace OsuFilterSync
 
         public MainForm()
         {
-            Text = "osu_filter_sync — 游戏内实时筛选与转化";
+            Text = "osu_filter_sync v1.1 — 游戏内实时筛选与转化";
             Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.FixedSingle;
@@ -3096,8 +3215,8 @@ namespace OsuFilterSync
         private void PopulateDifficultyValues()
         {
             if (allItems == null) return;
-            Dictionary<int, List<string>> rcByKey = new Dictionary<int, List<string>>();
-            Dictionary<int, List<string>> lnByKey = new Dictionary<int, List<string>>();
+            Dictionary<int, HashSet<string>> rcByKey = new Dictionary<int, HashSet<string>>();
+            Dictionary<int, HashSet<string>> lnByKey = new Dictionary<int, HashSet<string>>();
             for (int i = 0; i < allItems.Count; i++)
             {
                 BeatmapInfo b = allItems[i];
@@ -3108,15 +3227,15 @@ namespace OsuFilterSync
                 FilterHelpers.SplitEstDiff(b.EstDiff, out a, out c);
                 if (IsUsableDifficultyLabel(a))
                 {
-                    List<string> la;
-                    if (!rcByKey.TryGetValue(k, out la)) { la = new List<string>(); rcByKey[k] = la; }
-                    if (!la.Contains(a)) la.Add(a);
+                    HashSet<string> la;
+                    if (!rcByKey.TryGetValue(k, out la)) { la = new HashSet<string>(StringComparer.Ordinal); rcByKey[k] = la; }
+                    la.Add(a);
                 }
                 if (IsUsableDifficultyLabel(c))
                 {
-                    List<string> lc;
-                    if (!lnByKey.TryGetValue(k, out lc)) { lc = new List<string>(); lnByKey[k] = lc; }
-                    if (!lc.Contains(c)) lc.Add(c);
+                    HashSet<string> lc;
+                    if (!lnByKey.TryGetValue(k, out lc)) { lc = new HashSet<string>(StringComparer.Ordinal); lnByKey[k] = lc; }
+                    lc.Add(c);
                 }
             }
             int filterKey = SelectedKeyCount();
@@ -3169,7 +3288,7 @@ namespace OsuFilterSync
             return withPrefix ? ("(" + keys.ToString(CultureInfo.InvariantCulture) + "k) " + label) : label;
         }
 
-        private static List<string> BuildDifficultyOptionList(Dictionary<int, List<string>> byKey, int filterKey, bool ln)
+        private static List<string> BuildDifficultyOptionList(Dictionary<int, HashSet<string>> byKey, int filterKey, bool ln)
         {
             List<string> list = new List<string>();
             List<int> keys = new List<int>(byKey.Keys);
