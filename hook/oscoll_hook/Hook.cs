@@ -60,6 +60,8 @@ public static class OsuCollHook
     static MethodInfo treeApplyMethod, treeScrollMethod, treeCountMethod;
     static Type treeItemType;
     static bool treeFilterApplied;
+    static bool treeDirty = true;
+    static bool treeApplying;
 
     static void Log(string s)
     {
@@ -223,6 +225,7 @@ public static class OsuCollHook
                 {
                     pending = true;
                     appliedInstance = null;
+                    treeDirty = true;
                     Log("filter loaded enabled=" + en + " md5=" + set.Count + " collection=" + coll + " (changed)");
                 }
             }
@@ -256,6 +259,7 @@ public static class OsuCollHook
                             collectionName = "";
                             pending = true;
                             appliedInstance = null;
+                            treeDirty = true;
                             Log("filter file gone -> disabled");
                         }
                     }
@@ -284,19 +288,10 @@ public static class OsuCollHook
                 lastModeName = modeName;
                 selectEnterTick = now;
                 LogOnce("mode -> " + (modeName.Length == 0 ? "(none)" : modeName));
-            }
-            if (filterEnabled && patched && modeName == "SelectPlay" && ssInstance != null && !pending)
-            {
-                long sinceEnter = now - selectEnterTick;
-                if (sinceEnter >= 0 && sinceEnter < 4 * TimeSpan.TicksPerSecond && now - lastSelectApplyTicks > 350 * TimeSpan.TicksPerMillisecond)
+                if (filterEnabled && patched && modeName == "SelectPlay" && ssInstance != null)
                 {
-                    string cur = "";
-                    try { if (getterMethod != null) cur = (getterMethod.Invoke(ssInstance, null) as string) ?? ""; } catch { cur = ""; }
-                    if (cur.Length == 0)
-                    {
-                        lastSelectApplyTicks = now;
-                        ScheduleLiveRefresh(true);
-                    }
+                    treeDirty = true;
+                    ScheduleLiveRefresh(true);
                 }
             }
             bool changed = !stateWrittenOnce || playing != lastStatePlaying;
@@ -960,28 +955,16 @@ public static class OsuCollHook
             bool en, pend; object applied;
             lock (StateLock) { en = filterEnabled; pend = pending; applied = appliedInstance; }
             if (IsLoading(__instance)) return;
-            if (!en)
-            {
-                bool need = pend || !ReferenceEquals(applied, null) || treeFilterApplied;
-                if (!need) return;
-                lock (StateLock)
-                {
-                    pending = false;
-                    appliedInstance = null;
-                    ssInstance = __instance;
-                }
-                if (!__0) __0 = true;
-                Log("force refresh enabled=False (inst=" + (__instance == null ? "null" : "ok") + ")");
-                return;
-            }
+            bool need = pend || (en ? !ReferenceEquals(applied, __instance) : (!ReferenceEquals(applied, null) || treeFilterApplied));
+            if (!need) return;
             lock (StateLock)
             {
                 pending = false;
-                appliedInstance = __instance;
+                appliedInstance = en ? __instance : null;
                 ssInstance = __instance;
             }
             if (!__0) __0 = true;
-            if (pend) Log("force refresh enabled=True (inst=" + (__instance == null ? "null" : "ok") + ")");
+            Log("force refresh enabled=" + en + " (inst=" + (__instance == null ? "null" : "ok") + ")");
         }
         catch (Exception e) { LogOnce("RefreshPrefix error " + e.Message); }
     }
@@ -991,9 +974,13 @@ public static class OsuCollHook
         try
         {
             if (!patched) return;
-            bool en;
-            lock (StateLock) { en = filterEnabled; }
-            if (en) ApplyTreeFilter(__instance);
+            bool en, dirty;
+            lock (StateLock) { en = filterEnabled; dirty = treeDirty; }
+            if (treeApplying) return;
+            if (en)
+            {
+                if (!treeFilterApplied || dirty) ApplyTreeFilter(__instance);
+            }
             else if (treeFilterApplied) ResetTreeFilter(__instance);
         }
         catch (Exception e) { LogOnce("RefreshPostfix error " + e.Message); }
@@ -1032,56 +1019,68 @@ public static class OsuCollHook
 
     static void ApplyTreeFilter(object ss)
     {
-        if (treeMgrField == null) return;
-        object tree = treeMgrField.GetValue(ss);
-        if (tree == null) return;
-        EnsureTreeRefs(tree.GetType());
-        if (treeItemsField == null || treeHideField == null) return;
-        IList items = treeItemsField.GetValue(tree) as IList;
-        if (items == null) return;
-        HashSet<string> set;
-        lock (StateLock) set = new HashSet<string>(filterSet, StringComparer.OrdinalIgnoreCase);
-        int num = 0;
-        foreach (object it in items)
+        treeApplying = true;
+        treeDirty = false;
+        try
         {
-            object bm = null;
-            try { if (treeBmField != null) bm = treeBmField.GetValue(it); } catch { }
-            if (bm == null) continue;
-            bool hide = true;
-            try
+            if (treeMgrField == null) return;
+            object tree = treeMgrField.GetValue(ss);
+            if (tree == null) return;
+            EnsureTreeRefs(tree.GetType());
+            if (treeItemsField == null || treeHideField == null) return;
+            IList items = treeItemsField.GetValue(tree) as IList;
+            if (items == null) return;
+            HashSet<string> set;
+            lock (StateLock) set = new HashSet<string>(filterSet, StringComparer.OrdinalIgnoreCase);
+            int num = 0;
+            foreach (object it in items)
             {
-                string md5 = GetMd5(bm);
-                if (!string.IsNullOrEmpty(md5) && set.Contains(md5)) hide = false;
+                object bm = null;
+                try { if (treeBmField != null) bm = treeBmField.GetValue(it); } catch { }
+                if (bm == null) continue;
+                bool hide = true;
+                try
+                {
+                    string md5 = GetMd5(bm);
+                    if (!string.IsNullOrEmpty(md5) && set.Contains(md5)) hide = false;
+                }
+                catch { }
+                try { treeHideField.SetValue(it, hide); } catch { }
+                if (!hide) num++;
             }
-            catch { }
-            try { treeHideField.SetValue(it, hide); } catch { }
-            if (!hide) num++;
+            treeFilterApplied = true;
+            InvokeTreeUpdate(ss, tree, num);
         }
-        treeFilterApplied = true;
-        InvokeTreeUpdate(ss, tree, num);
+        finally { treeApplying = false; }
     }
 
     static void ResetTreeFilter(object ss)
     {
-        if (treeMgrField == null) { treeFilterApplied = false; return; }
-        object tree = treeMgrField.GetValue(ss);
-        if (tree == null) { treeFilterApplied = false; return; }
-        EnsureTreeRefs(tree.GetType());
-        if (treeItemsField == null || treeHideField == null) { treeFilterApplied = false; return; }
-        string text = "";
-        try { if (getterMethod != null) text = (getterMethod.Invoke(ss, null) as string) ?? ""; } catch { }
-        if (text.Length > 0) { treeFilterApplied = false; return; }
-        IList items = treeItemsField.GetValue(tree) as IList;
-        if (items == null) { treeFilterApplied = false; return; }
-        int num = 0;
-        foreach (object it in items)
+        treeApplying = true;
+        treeDirty = false;
+        try
         {
-            try { treeHideField.SetValue(it, false); } catch { }
-            object bm = null;
-            try { if (treeBmField != null) bm = treeBmField.GetValue(it); } catch { }
-            if (bm != null) num++;
+            if (treeMgrField == null) { treeFilterApplied = false; return; }
+            object tree = treeMgrField.GetValue(ss);
+            if (tree == null) { treeFilterApplied = false; return; }
+            EnsureTreeRefs(tree.GetType());
+            if (treeItemsField == null || treeHideField == null) { treeFilterApplied = false; return; }
+            string text = "";
+            try { if (getterMethod != null) text = (getterMethod.Invoke(ss, null) as string) ?? ""; } catch { }
+            if (text.Length > 0) { treeFilterApplied = false; return; }
+            IList items = treeItemsField.GetValue(tree) as IList;
+            if (items == null) { treeFilterApplied = false; return; }
+            int num = 0;
+            foreach (object it in items)
+            {
+                try { treeHideField.SetValue(it, false); } catch { }
+                object bm = null;
+                try { if (treeBmField != null) bm = treeBmField.GetValue(it); } catch { }
+                if (bm != null) num++;
+            }
+            treeFilterApplied = false;
+            InvokeTreeUpdate(ss, tree, num);
         }
-        treeFilterApplied = false;
-        InvokeTreeUpdate(ss, tree, num);
+        finally { treeApplying = false; }
     }
 }
